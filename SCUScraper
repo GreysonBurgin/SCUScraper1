@@ -1,0 +1,1458 @@
+import { useState, useEffect, useRef } from "react";
+
+/* ─── Santa Clara University colors + warm California palette ─── */
+const PALETTE = {
+  cardinal:   "#8B1A2E",
+  cardinalDark:"#5C0F1E",
+  cardinalLight:"#B52240",
+  cream:      "#FBF5EA",
+  parchment:  "#F2E9D8",
+  gold:       "#C4882A",
+  goldLight:  "#E8B84B",
+  terracotta: "#C05930",
+  sage:       "#6B8E6B",
+  ink:        "#1C1008",
+  warmGray:   "#9A8E82",
+  sand:       "#D4C4A8",
+};
+
+const CATEGORIES = [
+  {
+    id: "all",
+    label: "Everything",
+    emoji: "✦",
+    color: PALETTE.cardinal,
+    photo: "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?w=800&q=80",
+    query: "upcoming events Santa Clara CA 2025 student community",
+    description: "All events near SCU & Santa Clara",
+  },
+  {
+    id: "campus",
+    label: "SCU Campus",
+    emoji: "🎓",
+    color: PALETTE.cardinalDark,
+    photo: "https://images.unsplash.com/photo-1562774053-70326cf0dd24?w=800&q=80",
+    query: "Santa Clara University SCU campus events students clubs 2025",
+    description: "Right on your campus",
+  },
+  {
+    id: "freefood",
+    label: "Free Food",
+    emoji: "🍕",
+    color: PALETTE.terracotta,
+    photo: "https://images.unsplash.com/photo-1567620905732-2d1ec7ab7445?w=800&q=80",
+    query: "free food giveaway events college students Santa Clara San Jose 2025",
+    description: "Eat well, spend nothing",
+  },
+  {
+    id: "animals",
+    label: "Petting Zoos",
+    emoji: "🐾",
+    color: PALETTE.sage,
+    photo: "https://images.unsplash.com/photo-1548767797-d8c844163c4a?w=800&q=80",
+    query: "petting zoo animal therapy de-stress Bay Area Santa Clara 2025",
+    description: "Stress relief in fur form",
+  },
+  {
+    id: "business",
+    label: "Business",
+    emoji: "💼",
+    color: PALETTE.gold,
+    photo: "https://images.unsplash.com/photo-1560472354-b33ff0c44a43?w=800&q=80",
+    query: "business networking career fair entrepreneurship Silicon Valley Santa Clara 2025",
+    description: "Grow your network",
+  },
+  {
+    id: "community",
+    label: "Community",
+    emoji: "🌇",
+    color: "#7B5EA7",
+    photo: "https://images.unsplash.com/photo-1533038590840-1cde6e668a91?w=800&q=80",
+    query: "community festival market local events Santa Clara downtown 2025",
+    description: "Santa Clara neighborhood life",
+  },
+  {
+    id: "arts",
+    label: "Arts & Music",
+    emoji: "🎨",
+    color: "#A0522D",
+    photo: "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=800&q=80",
+    query: "arts music culture events Santa Clara San Jose concerts gallery 2025",
+    description: "Culture & creative scenes",
+  },
+  {
+    id: "sports",
+    label: "Sports",
+    emoji: "⚡",
+    color: "#2E7D32",
+    photo: "https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?w=800&q=80",
+    query: "sports fitness recreation intramural Santa Clara 2025",
+    description: "Stay active & competitive",
+  },
+];
+
+/* ─── Calendar helpers ─── */
+function parseEventDate(dateStr) {
+  if (!dateStr) return null;
+  try {
+    const d = new Date(dateStr);
+    if (!isNaN(d)) return d;
+  } catch {}
+  return null;
+}
+
+function toICSDate(date) {
+  return date.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+}
+
+function downloadICS(event) {
+  const start = parseEventDate(event.date) || new Date(Date.now() + 86400000);
+  const end = new Date(start.getTime() + 2 * 3600000);
+  const uid = `${Date.now()}@ava-scout`;
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Ava Scout//SCU Events//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `DTSTART:${toICSDate(start)}`,
+    `DTEND:${toICSDate(end)}`,
+    `SUMMARY:${event.title}`,
+    `DESCRIPTION:${(event.description || "").replace(/,/g, "\\,")}`,
+    `LOCATION:${event.location || "Santa Clara, CA"}`,
+    `UID:${uid}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${event.title.replace(/[^a-z0-9]/gi, "_").slice(0, 40)}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function googleCalUrl(event) {
+  const start = parseEventDate(event.date) || new Date(Date.now() + 86400000);
+  const end = new Date(start.getTime() + 2 * 3600000);
+  const fmt = (d) => d.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+  const p = new URLSearchParams({
+    action: "TEMPLATE",
+    text: event.title,
+    dates: `${fmt(start)}/${fmt(end)}`,
+    details: event.description || "",
+    location: event.location || "Santa Clara, CA",
+  });
+  return `https://calendar.google.com/calendar/render?${p}`;
+}
+
+/* ─── JSON event parser — strict, no freeform text guessing ─── */
+function parseEventsFromJSON(text, catId) {
+  // Strip markdown code fences if present
+  const cleaned = text.replace(/```json|```/gi, "").trim();
+
+  // Find the JSON array in the response
+  const start = cleaned.indexOf("[");
+  const end = cleaned.lastIndexOf("]");
+  if (start === -1 || end === -1) return [];
+
+  try {
+    const arr = JSON.parse(cleaned.slice(start, end + 1));
+    return arr
+      .filter((e) => e && typeof e.title === "string" && e.title.trim().length > 4)
+      .map((e) => ({
+        id: Math.random().toString(36).slice(2, 9),
+        title: e.title?.trim() || "Untitled Event",
+        date: e.date?.trim() || "",
+        location: e.location?.trim() || "",
+        description: e.description?.trim() || "",
+        category: catId,
+        tags: [],
+        source: e.source?.trim() || "",
+      }))
+      .slice(0, 9);
+  } catch {
+    return [];
+  }
+}
+
+function tagEvents(events, cat) {
+  const base = {
+    all: [], campus: ["SCU", "On-Campus"], freefood: ["🍕 Free Food", "Free"],
+    animals: ["🐾 Animals", "Stress Relief"], business: ["💼 Networking", "Career"],
+    community: ["Community", "Local"], arts: ["Arts", "Culture"], sports: ["Sports", "Active"],
+  };
+  return events.map((e) => {
+    const t = [...(base[cat.id] || [])];
+    if (e.description?.toLowerCase().includes("free") || e.title?.toLowerCase().includes("free")) t.push("Free");
+    if (e.description?.toLowerCase().includes("food") || e.title?.toLowerCase().includes("food")) t.push("Food");
+    if (e.location?.toLowerCase().match(/online|virtual|zoom/)) t.push("Online");
+    e.tags = [...new Set(t)].slice(0, 3);
+    return e;
+  });
+}
+
+/* ════════════════════════════════════════════════════════════ */
+/*                         MAIN APP                            */
+/* ════════════════════════════════════════════════════════════ */
+export default function App() {
+  const [activeCat, setActiveCat] = useState(CATEGORIES[0]);
+  const [events, setEvents] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [selectedEvent, setSelectedEvent] = useState(null);
+  const [calAdded, setCalAdded] = useState({});
+  const [hasSearched, setHasSearched] = useState(false);
+  const modalRef = useRef(null);
+
+  const fetchEvents = async (cat) => {
+    setLoading(true);
+    setError(null);
+    setEvents([]);
+    setHasSearched(true);
+    setSelectedEvent(null);
+
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 1000,
+          tools: [{ type: "web_search_20250305", name: "web_search" }],
+          system: `You are an event finder API. Use web_search to find real upcoming events.
+
+ABSOLUTE RULES — violating any of these will break the app:
+1. Use the web_search tool to find actual current events before responding
+2. Your ENTIRE response must be a single valid JSON array — nothing before [, nothing after ]
+3. No preamble. No "Here are the events". No explanation. No markdown fences. Just raw JSON.
+4. Include only REAL named events found via web search — no placeholders or invented events
+5. Each object must have exactly these keys: title, date, location, description
+
+Example of the EXACT format required:
+[{"title":"Silicon Valley Career Fair","date":"Saturday, March 8, 2025, 10:00 AM","location":"Santa Clara Convention Center, Santa Clara, CA","description":"A large career fair with 100+ employers from tech, finance, and healthcare. Great for students and new grads seeking internships and full-time roles."},{"title":"SCU Farmer's Market","date":"Wednesday, March 5, 2025, 11:00 AM","location":"Benson Memorial Center Lawn, SCU Campus","description":"Weekly campus market with fresh produce, food stalls, and student vendor booths. Free to attend with snacks often available."}]`,
+          messages: [{
+            role: "user",
+            content: `Search the web for real upcoming events near Santa Clara University, CA matching: ${cat.query}. Today is ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}. Return ONLY a JSON array, no other text.`,
+          }],
+        }),
+      });
+
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.message);
+
+      const fullText = data.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      let parsed = parseEventsFromJSON(fullText, cat.id);
+      parsed = tagEvents(parsed, cat);
+
+      if (parsed.length === 0) {
+        setError("Couldn't parse event results — tap Refresh to try again.");
+      } else {
+        setEvents(parsed);
+      }
+    } catch (e) {
+      setError(e.message || "Search failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchEvents(CATEGORIES[0]);
+  }, []);
+
+  // Close modal on outside click
+  useEffect(() => {
+    const handler = (e) => {
+      if (modalRef.current && !modalRef.current.contains(e.target)) {
+        setSelectedEvent(null);
+      }
+    };
+    if (selectedEvent) document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [selectedEvent]);
+
+  const handleCal = (e, event, type) => {
+    e.stopPropagation();
+    if (type === "ics") downloadICS(event);
+    else window.open(googleCalUrl(event), "_blank");
+    setCalAdded((p) => ({ ...p, [event.id]: true }));
+  };
+
+  return (
+    <div style={s.root}>
+      {/* Subtle grain overlay */}
+      <div style={s.grain} />
+
+      {/* ── HERO HEADER ── */}
+      <header style={{ ...s.hero, backgroundImage: `url(${activeCat.photo})` }}>
+        <div style={s.heroOverlay} />
+        <div style={s.heroContent}>
+          {/* Wordmark */}
+          <div style={s.wordmark}>
+            <span style={s.wordmarkSCU}>SCU</span>
+            <span style={s.wordmarkDot}>✦</span>
+            <span style={s.wordmarkScout}>SCOUT</span>
+          </div>
+
+          {/* Ava's personal greeting */}
+          <div style={s.greeting}>
+            <div style={s.greetingInner}>
+              <img
+                src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=80&q=80"
+                alt="Ava"
+                style={s.avatar}
+              />
+              <div>
+                <div style={s.greetingHey}>Hey, Ava! 👋</div>
+                <div style={s.greetingText}>Your personal Santa Clara event guide</div>
+              </div>
+            </div>
+          </div>
+
+          <h1 style={s.heroTitle}>
+            What's Happening<br />
+            <em style={s.heroTitleEm}>Near You</em>
+          </h1>
+          <p style={s.heroSub}>
+            AI-curated events at SCU & Santa Clara — free food, fun, and opportunities, just for you.
+          </p>
+        </div>
+
+        {/* Mission-style arch decoration */}
+        <div style={s.archDecor}>
+          <svg viewBox="0 0 400 60" style={{ width: "100%", height: 60 }}>
+            <path d="M0,60 Q200,0 400,60 L400,60 L0,60 Z" fill={PALETTE.cream} />
+          </svg>
+        </div>
+      </header>
+
+      {/* ── CATEGORY PILLS ── */}
+      <nav style={s.catNav}>
+        <div style={s.catScrollWrap}>
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat.id}
+              style={{
+                ...s.catPill,
+                ...(activeCat.id === cat.id
+                  ? { background: cat.color, color: "#fff", borderColor: cat.color, boxShadow: `0 4px 16px ${cat.color}44` }
+                  : {}),
+              }}
+              onClick={() => {
+                setActiveCat(cat);
+                fetchEvents(cat);
+              }}
+            >
+              <span style={s.catEmoji}>{cat.emoji}</span>
+              {cat.label}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {/* ── MAIN CONTENT ── */}
+      <main style={s.main}>
+
+        {/* Section header */}
+        <div style={s.sectionHead}>
+          <div style={s.sectionLeft}>
+            <div style={{ ...s.sectionDot, background: activeCat.color }} />
+            <div>
+              <h2 style={s.sectionTitle}>{activeCat.label}</h2>
+              <p style={s.sectionDesc}>{activeCat.description}</p>
+            </div>
+          </div>
+          <button style={s.refreshBtn} onClick={() => fetchEvents(activeCat)} disabled={loading}>
+            {loading
+              ? <span style={s.spinIcon}>⟳</span>
+              : <span>↻ Refresh</span>}
+          </button>
+        </div>
+
+        {/* Loading skeleton */}
+        {loading && (
+          <div style={s.loadWrap}>
+            <div style={s.loadAnim}>
+              {[0, 1, 2].map((i) => (
+                <div key={i} style={{ ...s.loadDot, animationDelay: `${i * 0.18}s`, background: activeCat.color }} />
+              ))}
+            </div>
+            <p style={s.loadText}>Searching the live web for real events near SCU, Ava…</p>
+            <div style={s.skeletonGrid}>
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} style={{ ...s.skelCard, animationDelay: `${i * 0.08}s` }}>
+                  <div style={s.skelImg} />
+                  <div style={s.skelBody}>
+                    <div style={s.skelLine1} />
+                    <div style={s.skelLine2} />
+                    <div style={s.skelLine3} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Error */}
+        {error && !loading && (
+          <div style={s.errorBox}>
+            <div style={s.errorIcon}>⚠</div>
+            <div>
+              <div style={s.errorTitle}>Search hiccup</div>
+              <div style={s.errorMsg}>{error}</div>
+            </div>
+            <button style={{ ...s.refreshBtn, marginLeft: "auto" }} onClick={() => fetchEvents(activeCat)}>
+              Try Again
+            </button>
+          </div>
+        )}
+
+        {/* ── EVENT CARDS ── */}
+        {!loading && events.length > 0 && (
+          <div style={s.grid}>
+            {events.map((ev, i) => (
+              <EventCard
+                key={ev.id}
+                event={ev}
+                cat={activeCat}
+                index={i}
+                onOpen={() => setSelectedEvent(ev)}
+                calAdded={calAdded[ev.id]}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Empty */}
+        {!loading && !error && events.length === 0 && hasSearched && (
+          <div style={s.emptyWrap}>
+            <div style={s.emptyIcon}>◌</div>
+            <p style={s.emptyTitle}>No events found right now</p>
+            <p style={s.emptySub}>Try refreshing or switching categories.</p>
+          </div>
+        )}
+
+        {/* Footer */}
+        {!loading && events.length > 0 && (
+          <div style={s.footer}>
+            <span style={{ color: activeCat.color }}>✦</span>{" "}
+            Events sourced via live AI web search · Click any card for full details · Always verify before going
+            <span style={{ color: activeCat.color }}> ✦</span>
+          </div>
+        )}
+      </main>
+
+      {/* ── EVENT MODAL ── */}
+      {selectedEvent && (
+        <div style={s.modalBackdrop}>
+          <div style={s.modalCard} ref={modalRef}>
+            {/* Header */}
+            <div
+              style={{
+                ...s.modalHeader,
+                backgroundImage: `url(${getEventImage(selectedEvent)})`,
+              }}
+            >
+              <div style={{ ...s.modalHeaderOverlay, background: `${activeCat.color}dd` }} />
+              <button style={s.modalClose} onClick={() => setSelectedEvent(null)}>✕</button>
+              <div style={s.modalHeaderContent}>
+                {selectedEvent.tags?.map((tag) => (
+                  <span key={tag} style={s.modalTag}>{tag}</span>
+                ))}
+                <h2 style={s.modalTitle}>{selectedEvent.title}</h2>
+                {selectedEvent.date && (
+                  <div style={s.modalMetaRow}>
+                    <span style={s.modalMetaIcon}>🗓</span>
+                    <span style={s.modalMetaText}>{selectedEvent.date}</span>
+                  </div>
+                )}
+                {selectedEvent.location && (
+                  <div style={s.modalMetaRow}>
+                    <span style={s.modalMetaIcon}>📍</span>
+                    <span style={s.modalMetaText}>{selectedEvent.location}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Body */}
+            <div style={s.modalBody}>
+              {selectedEvent.description ? (
+                <p style={s.modalDesc}>{selectedEvent.description}</p>
+              ) : (
+                <p style={{ ...s.modalDesc, color: PALETTE.warmGray, fontStyle: "italic" }}>
+                  No additional details available. Search online for more information about this event.
+                </p>
+              )}
+
+              <div style={s.modalLocation}>
+                <div style={s.modalLocationLabel}>Event Location</div>
+                <div style={s.modalLocationVal}>
+                  📍 {selectedEvent.location || "Santa Clara, CA Area"}
+                </div>
+              </div>
+
+              {/* ── CALENDAR BUTTONS ── */}
+              <div style={s.calSection}>
+                <div style={s.calLabel}>
+                  <span style={{ ...s.calDot, background: activeCat.color }} />
+                  Add to Your Calendar
+                </div>
+                <div style={s.calBtnRow}>
+                  <button
+                    style={{ ...s.calBtn, background: activeCat.color }}
+                    onClick={(e) => handleCal(e, selectedEvent, "ics")}
+                  >
+                    <span>⬇</span> Download .ics
+                    <span style={s.calBtnSub}>Apple Calendar · Outlook</span>
+                  </button>
+                  <button
+                    style={{ ...s.calBtn, background: "#1a73e8" }}
+                    onClick={(e) => handleCal(e, selectedEvent, "google")}
+                  >
+                    <span>📅</span> Google Calendar
+                    <span style={s.calBtnSub}>Opens in new tab</span>
+                  </button>
+                </div>
+                {calAdded[selectedEvent.id] && (
+                  <div style={s.calConfirm}>
+                    ✓ Event saved! Check your calendar, Ava.
+                  </div>
+                )}
+              </div>
+
+              <button style={{ ...s.modalClose2, borderColor: activeCat.color + "60", color: activeCat.color }}
+                onClick={() => setSelectedEvent(null)}>
+                ← Back to Events
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lato:wght@300;400;700&display=swap');
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: ${PALETTE.parchment}; }
+        ::-webkit-scrollbar-thumb { background: ${PALETTE.sand}; border-radius: 3px; }
+
+        @keyframes fadeUp {
+          from { opacity: 0; transform: translateY(20px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes pulse {
+          0%, 100% { opacity: 0.25; transform: scale(0.7); }
+          50% { opacity: 1; transform: scale(1); }
+        }
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+        @keyframes shimmer {
+          0% { background-position: -400px 0; }
+          100% { background-position: 400px 0; }
+        }
+        @keyframes fadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes slideUp {
+          from { opacity: 0; transform: translateY(40px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes cardHover {
+          to { transform: translateY(-4px); box-shadow: 0 16px 48px rgba(0,0,0,0.14); }
+        }
+
+        .event-card {
+          animation: fadeUp 0.5s ease both;
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .event-card:hover {
+          transform: translateY(-4px);
+          box-shadow: 0 16px 48px rgba(0,0,0,0.12) !important;
+        }
+        .skel-card {
+          animation: fadeUp 0.4s ease both;
+        }
+        .skel-line {
+          background: linear-gradient(90deg, ${PALETTE.parchment} 25%, ${PALETTE.sand}44 50%, ${PALETTE.parchment} 75%);
+          background-size: 400px 100%;
+          animation: shimmer 1.4s infinite;
+          border-radius: 4px;
+        }
+        .cat-pill:hover {
+          border-color: currentColor !important;
+          opacity: 0.85;
+        }
+      `}</style>
+    </div>
+  );
+}
+
+/* ─── Smart image picker: reads event title + description to find a relevant photo ─── */
+function getEventImage(event) {
+  const text = `${event.title} ${event.description}`.toLowerCase();
+
+  // Each entry: [regex to match keywords, unsplash photo ID]
+  const rules = [
+    // Music & Performances
+    [/\b(band|concert|live music|performer|stage|rock|jazz|indie|hip.?hop|rap|pop music|singer|vocalist|orchestra|symphony|choir|dj set|rave|music festival)\b/, "1587813490"],
+    [/\b(open mic|acoustic|guitar|piano|violin|drummer|drums)\b/, "1511379397246-52a825e34658"],
+    [/\b(comedy|stand.?up|comedian|improv|laugh)\b/, "1585699324551-f6b55c341862"],
+    [/\b(theater|theatre|play|musical|drama|performance|acting|broadway|show)\b/, "1503095396549-807753d7bf46"],
+    [/\b(dance|dancing|salsa|ballroom|hip hop dance|ballet|choreograph)\b/, "1504609813442-a8924e83f76e"],
+
+    // Food & Drink
+    [/\b(bbq|barbecue|grill|grilling)\b/, "1558030006-acba4e5bfc6c"],
+    [/\b(pizza|taco|burger|sandwich|wings)\b/, "1565299624946-b28f40a0ae38"],
+    [/\b(brunch|breakfast|pancake|waffle|omelette)\b/, "1533089860892-a7c6f0a88666"],
+    [/\b(food truck|street food|pop.?up|market food)\b/, "1414235077428-338989a2e8c0"],
+    [/\b(wine|beer|cocktail|brew|tasting|winery|distillery)\b/, "1510812431401-41d2bd2722f3"],
+    [/\b(bake|baking|pastry|cake|dessert|cookie|pie)\b/, "1578985545062-69928b1d9587"],
+    [/\b(sushi|ramen|thai|chinese food|indian food|mexican food|italian food)\b/, "1617196034183-421b4040ed20"],
+    [/\b(free food|free lunch|free dinner|free snacks|free meal|potluck)\b/, "1504674900247-0877df9cc836"],
+    [/\b(dining|restaurant|chef|culinary|cook|cooking class|kitchen)\b/, "1466637574441-749b8f19452f"],
+
+    // Business & Career
+    [/\b(career fair|job fair|recruiting|hiring|internship|resume)\b/, "1521791136064-7986c2920216"],
+    [/\b(startup|entrepreneur|pitch|venture|founder|investor|vc |seed fund)\b/, "1559136555-9303baea8eae"],
+    [/\b(networking|mixer|professional|connect|linkedin)\b/, "1515187029135-18ee286d815b"],
+    [/\b(conference|summit|symposium|keynote|speaker|panel discussion)\b/, "1540575467063-ba8c383d1194"],
+    [/\b(workshop|seminar|training|bootcamp|skillshare|learn)\b/, "1524178232363-1fb2b075b655"],
+    [/\b(hackathon|hack|coding competition|dev|developer|engineer)\b/, "1504639725590-34d0984388bd"],
+    [/\b(business|finance|economics|market|investment|stocks|accounting)\b/, "1460925895917-afdab827c52f"],
+    [/\b(leadership|management|executive|ceo|cto|founder|team)\b/, "1522071820083-516b3f09eb3a"],
+
+    // Animals
+    [/\b(petting zoo|pet|puppy|puppies|kitten|kittens|bunny|rabbit|goat|sheep|farm animal)\b/, "1548767797-d8c844163c4a"],
+    [/\b(dog|dogs|canine|therapy dog|dog show)\b/, "1587300003388-59208cc962cb"],
+    [/\b(cat|cats|feline)\b/, "1514888286974-6c03e2ca1dba"],
+    [/\b(horse|equestrian|riding|pony)\b/, "1534073828943-f801091bb18d"],
+    [/\b(bird|birds|wildlife|nature walk|hiking|outdoors)\b/, "1441974231531-c6227db76b6e"],
+
+    // Sports & Fitness
+    [/\b(basketball|hoops|court|nba)\b/, "1546519638-68e109498ffc"],
+    [/\b(soccer|football|futbol|cleats|field)\b/, "1508098682722-e99c43a406b2"],
+    [/\b(run|running|5k|marathon|race|sprint|track)\b/, "1476480862126-209bfaa8edc8"],
+    [/\b(yoga|meditation|mindfulness|wellness|zen|breath)\b/, "1588286840104-8957b019727f"],
+    [/\b(gym|fitness|workout|weightlift|crossfit|strength|lift)\b/, "1571019614242-c5c5dee9f50b"],
+    [/\b(swim|swimming|pool|aquatic)\b/, "1560090995-5b7c1b6b5d6a"],
+    [/\b(tennis|volleyball|badminton|ping pong)\b/, "1554068865-24cecd4e34b8"],
+    [/\b(baseball|softball|diamond|batting)\b/, "1566479153369-20a57a2d2db3"],
+    [/\b(cycling|bike|biking|bicycle|spin class)\b/, "1534787238-e1f8dc8fee53"],
+    [/\b(rock climbing|bouldering|climbing wall)\b/, "1522163723043-478ef79a5bb4"],
+    [/\b(intramural|rec|recreation|sports league)\b/, "1461896836934-ffe607ba8211"],
+
+    // Arts & Culture
+    [/\b(art show|gallery|exhibit|exhibition|museum|painting|drawing|sculpture)\b/, "1513475382585-d06e58bcb0e0"],
+    [/\b(photography|photo|photographer|film)\b/, "1516035069371-29a1b244cc32"],
+    [/\b(craft|crafts|diy|maker|creative|pottery|ceramics)\b/, "1513475382585-d06e58bcb0e0"],
+    [/\b(book|reading|author|literature|poetry|book club|library)\b/, "1481627834876-b7833e8f5570"],
+    [/\b(film|movie|cinema|screening|documentary)\b/, "1489599849927-2ee91cede3ba"],
+    [/\b(fashion|style|design|clothing|model|runway)\b/, "1558618666-fcd25c85cd64"],
+
+    // Community & Social
+    [/\b(volunteer|service|charity|nonprofit|community service|giveback)\b/, "1469571486292-0ba58a3f068b"],
+    [/\b(festival|fair|carnival|celebration|parade)\b/, "1533038590840-1cde6e668a91"],
+    [/\b(market|farmer.?s market|vendor|booth|craft fair)\b/, "1488459716781-31db52582fe9"],
+    [/\b(game night|trivia|board game|escape room|puzzle)\b/, "1611532736597-de2d4265fba3"],
+    [/\b(cultural|diversity|heritage|international|multicultural)\b/, "1523480481571-7ba4ff2d5c4e"],
+    [/\b(health fair|blood drive|donation|clinic|medical)\b/, "1576091160399-112ba8d25d1d"],
+
+    // Campus & Academic
+    [/\b(graduation|commencement|ceremony|diploma|degree)\b/, "1541339907198-e08756dedf3f"],
+    [/\b(lecture|professor|class|course|academic|study|research|thesis)\b/, "1434030216411-0b793f4b6f1d"],
+    [/\b(club|organization|association|society|group)\b/, "1523580494863-6f3031224c94"],
+    [/\b(orientation|welcome|freshman|new student)\b/, "1562774053-70326cf0dd24"],
+    [/\b(stem|science|technology|engineering|math|lab|experiment)\b/, "1532187863486-abf9dbad1b69"],
+    [/\b(environmental|sustainability|green|eco|recycle|climate)\b/, "1441974231531-c6227db76b6e"],
+  ];
+
+  for (const [regex, photoId] of rules) {
+    if (regex.test(text)) {
+      return `https://images.unsplash.com/photo-${photoId}?w=600&h=380&fit=crop&q=80`;
+    }
+  }
+
+  // Fallback by category
+  const fallbacks = {
+    campus:   "1562774053-70326cf0dd24",
+    freefood: "1504674900247-0877df9cc836",
+    animals:  "1548767797-d8c844163c4a",
+    business: "1515187029135-18ee286d815b",
+    community:"1533038590840-1cde6e668a91",
+    arts:     "1513475382585-d06e58bcb0e0",
+    sports:   "1461896836934-ffe607ba8211",
+    all:      "1523580494863-6f3031224c94",
+  };
+  const fb = fallbacks[event.category] || fallbacks.all;
+  return `https://images.unsplash.com/photo-${fb}?w=600&h=380&fit=crop&q=80`;
+}
+
+/* ─── Individual Event Card ─── */
+function EventCard({ event, cat, index, onOpen, calAdded }) {
+  const imgSrc = getEventImage(event);
+
+  return (
+    <div
+      className="event-card"
+      style={{ ...s.card, animationDelay: `${index * 0.08}s` }}
+      onClick={onOpen}
+    >
+      {/* Card image */}
+      <div style={s.cardImgWrap}>
+        <img src={imgSrc} alt={event.title} style={s.cardImg} />
+        <div style={{ ...s.cardImgOverlay, background: `linear-gradient(180deg, transparent 30%, ${cat.color}cc 100%)` }} />
+        <div style={s.cardNumBadge}>{String(index + 1).padStart(2, "0")}</div>
+        {/* Tags on image */}
+        <div style={s.cardTagsOverImg}>
+          {event.tags?.slice(0, 2).map((tag) => (
+            <span key={tag} style={{ ...s.cardTagImg, borderColor: "rgba(255,255,255,0.5)" }}>
+              {tag}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Card body */}
+      <div style={s.cardBody}>
+        <div style={{ ...s.cardAccentBar, background: cat.color }} />
+        <h3 style={s.cardTitle}>{event.title}</h3>
+
+        <div style={s.cardMetaGrid}>
+          {event.date && (
+            <div style={s.cardMetaItem}>
+              <span style={s.cardMetaIcon}>🗓</span>
+              <span style={s.cardMetaText}>{event.date}</span>
+            </div>
+          )}
+          {event.location && (
+            <div style={s.cardMetaItem}>
+              <span style={s.cardMetaIcon}>📍</span>
+              <span style={s.cardMetaText}>{event.location}</span>
+            </div>
+          )}
+        </div>
+
+        {event.description && (
+          <p style={s.cardPreview}>
+            {event.description.length > 100
+              ? event.description.slice(0, 100) + "…"
+              : event.description}
+          </p>
+        )}
+
+        <div style={s.cardFooter}>
+          <span style={{ ...s.cardReadMore, color: cat.color }}>
+            Read more →
+          </span>
+          {calAdded && (
+            <span style={s.cardCalBadge}>✓ In Calendar</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ════════════════════════ STYLES ════════════════════════ */
+const s = {
+  root: {
+    minHeight: "100vh",
+    background: PALETTE.cream,
+    fontFamily: "'Lato', sans-serif",
+    color: PALETTE.ink,
+    overflowX: "hidden",
+    position: "relative",
+  },
+  grain: {
+    position: "fixed",
+    inset: 0,
+    backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='300' height='300' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E")`,
+    pointerEvents: "none",
+    zIndex: 1000,
+    mixBlendMode: "multiply",
+  },
+
+  /* Hero */
+  hero: {
+    position: "relative",
+    minHeight: 480,
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "flex-end",
+    transition: "background-image 0.6s ease",
+  },
+  heroOverlay: {
+    position: "absolute",
+    inset: 0,
+    background: `linear-gradient(160deg, ${PALETTE.cardinalDark}dd 0%, ${PALETTE.cardinal}99 50%, ${PALETTE.terracotta}66 100%)`,
+  },
+  heroContent: {
+    position: "relative",
+    zIndex: 2,
+    padding: "48px 36px 24px",
+    maxWidth: 700,
+  },
+  wordmark: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 28,
+  },
+  wordmarkSCU: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: 14,
+    fontWeight: 700,
+    letterSpacing: "0.3em",
+    color: PALETTE.goldLight,
+    textTransform: "uppercase",
+  },
+  wordmarkDot: {
+    fontSize: 10,
+    color: "rgba(255,255,255,0.5)",
+  },
+  wordmarkScout: {
+    fontFamily: "'Lato', sans-serif",
+    fontSize: 11,
+    fontWeight: 700,
+    letterSpacing: "0.4em",
+    color: "rgba(255,255,255,0.7)",
+    textTransform: "uppercase",
+  },
+  greeting: {
+    marginBottom: 20,
+  },
+  greetingInner: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 12,
+    background: "rgba(255,255,255,0.12)",
+    border: "1px solid rgba(255,255,255,0.25)",
+    backdropFilter: "blur(12px)",
+    borderRadius: 50,
+    padding: "8px 18px 8px 8px",
+  },
+  avatar: {
+    width: 36,
+    height: 36,
+    borderRadius: "50%",
+    objectFit: "cover",
+    border: `2px solid ${PALETTE.goldLight}`,
+  },
+  greetingHey: {
+    fontSize: 14,
+    fontWeight: 700,
+    color: "#fff",
+    lineHeight: 1.2,
+  },
+  greetingText: {
+    fontSize: 11,
+    color: "rgba(255,255,255,0.65)",
+    letterSpacing: "0.02em",
+  },
+  heroTitle: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: "clamp(32px, 6vw, 52px)",
+    fontWeight: 900,
+    color: "#fff",
+    lineHeight: 1.15,
+    marginBottom: 14,
+    letterSpacing: "-0.01em",
+  },
+  heroTitleEm: {
+    fontStyle: "italic",
+    color: PALETTE.goldLight,
+  },
+  heroSub: {
+    fontSize: 15,
+    color: "rgba(255,255,255,0.75)",
+    lineHeight: 1.6,
+    maxWidth: 480,
+    fontWeight: 300,
+  },
+  archDecor: {
+    position: "relative",
+    zIndex: 2,
+    marginTop: 24,
+    lineHeight: 0,
+  },
+
+  /* Category nav */
+  catNav: {
+    background: PALETTE.cream,
+    borderBottom: `2px solid ${PALETTE.parchment}`,
+    position: "sticky",
+    top: 0,
+    zIndex: 90,
+    boxShadow: "0 2px 16px rgba(139,26,46,0.06)",
+  },
+  catScrollWrap: {
+    display: "flex",
+    gap: 8,
+    padding: "12px 24px",
+    overflowX: "auto",
+    maxWidth: 1140,
+    margin: "0 auto",
+    scrollbarWidth: "none",
+  },
+  catPill: {
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    padding: "8px 16px",
+    borderRadius: 50,
+    border: `1.5px solid ${PALETTE.sand}`,
+    background: "white",
+    color: PALETTE.ink,
+    fontSize: 13,
+    fontWeight: 700,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    transition: "all 0.18s ease",
+    fontFamily: "'Lato', sans-serif",
+    letterSpacing: "0.01em",
+  },
+  catEmoji: {
+    fontSize: 14,
+  },
+
+  /* Main */
+  main: {
+    maxWidth: 1140,
+    margin: "0 auto",
+    padding: "32px 24px 80px",
+  },
+  sectionHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 28,
+  },
+  sectionLeft: {
+    display: "flex",
+    alignItems: "center",
+    gap: 14,
+  },
+  sectionDot: {
+    width: 4,
+    height: 44,
+    borderRadius: 2,
+    flexShrink: 0,
+  },
+  sectionTitle: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: 26,
+    fontWeight: 700,
+    color: PALETTE.ink,
+    lineHeight: 1.2,
+  },
+  sectionDesc: {
+    fontSize: 13,
+    color: PALETTE.warmGray,
+    marginTop: 2,
+  },
+  refreshBtn: {
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    background: "white",
+    border: `1.5px solid ${PALETTE.sand}`,
+    color: PALETTE.ink,
+    padding: "9px 18px",
+    borderRadius: 8,
+    fontSize: 13,
+    fontWeight: 700,
+    cursor: "pointer",
+    fontFamily: "'Lato', sans-serif",
+    transition: "all 0.15s",
+    boxShadow: "0 2px 8px rgba(0,0,0,0.05)",
+  },
+  spinIcon: {
+    display: "inline-block",
+    animation: "spin 0.9s linear infinite",
+  },
+
+  /* Loading */
+  loadWrap: {
+    textAlign: "center",
+    paddingTop: 20,
+  },
+  loadAnim: {
+    display: "flex",
+    justifyContent: "center",
+    gap: 8,
+    marginBottom: 16,
+  },
+  loadDot: {
+    width: 11,
+    height: 11,
+    borderRadius: "50%",
+    animation: "pulse 1.1s ease infinite",
+  },
+  loadText: {
+    fontSize: 15,
+    color: PALETTE.warmGray,
+    marginBottom: 28,
+    fontStyle: "italic",
+  },
+  skeletonGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+    gap: 20,
+  },
+  skelCard: {
+    background: "white",
+    borderRadius: 16,
+    overflow: "hidden",
+    border: `1px solid ${PALETTE.parchment}`,
+    animation: "fadeUp 0.4s ease both",
+  },
+  skelImg: {
+    height: 180,
+    background: `linear-gradient(90deg, ${PALETTE.parchment} 25%, ${PALETTE.sand}44 50%, ${PALETTE.parchment} 75%)`,
+    backgroundSize: "400px 100%",
+    animation: "shimmer 1.4s infinite",
+  },
+  skelBody: {
+    padding: 20,
+    display: "flex",
+    flexDirection: "column",
+    gap: 10,
+  },
+  skelLine1: {
+    height: 18,
+    width: "80%",
+    background: PALETTE.parchment,
+    borderRadius: 4,
+    animation: "shimmer 1.4s infinite",
+    backgroundSize: "400px 100%",
+  },
+  skelLine2: {
+    height: 13,
+    width: "60%",
+    background: PALETTE.parchment,
+    borderRadius: 4,
+    animation: "shimmer 1.4s infinite 0.2s",
+    backgroundSize: "400px 100%",
+  },
+  skelLine3: {
+    height: 13,
+    width: "90%",
+    background: PALETTE.parchment,
+    borderRadius: 4,
+    animation: "shimmer 1.4s infinite 0.4s",
+    backgroundSize: "400px 100%",
+  },
+
+  /* Error */
+  errorBox: {
+    display: "flex",
+    alignItems: "center",
+    gap: 16,
+    background: "white",
+    border: `1.5px solid #fca5a5`,
+    borderRadius: 12,
+    padding: "20px 24px",
+    marginBottom: 28,
+    boxShadow: "0 2px 12px rgba(220,38,38,0.07)",
+  },
+  errorIcon: {
+    fontSize: 28,
+    color: "#dc2626",
+  },
+  errorTitle: {
+    fontWeight: 700,
+    color: "#dc2626",
+    marginBottom: 4,
+  },
+  errorMsg: {
+    fontSize: 13,
+    color: PALETTE.warmGray,
+  },
+
+  /* Grid */
+  grid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(285px, 1fr))",
+    gap: 22,
+  },
+
+  /* Event Card */
+  card: {
+    background: "white",
+    borderRadius: 18,
+    overflow: "hidden",
+    border: `1px solid ${PALETTE.parchment}`,
+    cursor: "pointer",
+    boxShadow: "0 4px 16px rgba(0,0,0,0.06)",
+    display: "flex",
+    flexDirection: "column",
+  },
+  cardImgWrap: {
+    position: "relative",
+    height: 190,
+    overflow: "hidden",
+  },
+  cardImg: {
+    width: "100%",
+    height: "100%",
+    objectFit: "cover",
+    transition: "transform 0.4s ease",
+  },
+  cardImgOverlay: {
+    position: "absolute",
+    inset: 0,
+  },
+  cardNumBadge: {
+    position: "absolute",
+    top: 12,
+    left: 12,
+    background: "rgba(0,0,0,0.45)",
+    color: "rgba(255,255,255,0.9)",
+    fontSize: 10,
+    fontWeight: 700,
+    letterSpacing: "0.1em",
+    padding: "3px 8px",
+    borderRadius: 20,
+    backdropFilter: "blur(4px)",
+    fontFamily: "'Lato', sans-serif",
+  },
+  cardTagsOverImg: {
+    position: "absolute",
+    bottom: 10,
+    left: 12,
+    display: "flex",
+    gap: 5,
+    flexWrap: "wrap",
+  },
+  cardTagImg: {
+    background: "rgba(0,0,0,0.4)",
+    color: "rgba(255,255,255,0.9)",
+    border: "1px solid",
+    borderRadius: 20,
+    padding: "2px 8px",
+    fontSize: 10,
+    fontWeight: 700,
+    letterSpacing: "0.05em",
+    textTransform: "uppercase",
+    backdropFilter: "blur(4px)",
+  },
+  cardBody: {
+    padding: "18px 20px 16px",
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+  },
+  cardAccentBar: {
+    height: 3,
+    width: 36,
+    borderRadius: 2,
+    marginBottom: 12,
+  },
+  cardTitle: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: 17,
+    fontWeight: 700,
+    color: PALETTE.ink,
+    lineHeight: 1.35,
+    marginBottom: 12,
+  },
+  cardMetaGrid: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 5,
+    marginBottom: 10,
+  },
+  cardMetaItem: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 7,
+  },
+  cardMetaIcon: {
+    fontSize: 12,
+    marginTop: 1,
+    flexShrink: 0,
+  },
+  cardMetaText: {
+    fontSize: 12.5,
+    color: PALETTE.warmGray,
+    lineHeight: 1.4,
+  },
+  cardPreview: {
+    fontSize: 13,
+    color: "#6B5E52",
+    lineHeight: 1.55,
+    flex: 1,
+  },
+  cardFooter: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 14,
+    paddingTop: 12,
+    borderTop: `1px solid ${PALETTE.parchment}`,
+  },
+  cardReadMore: {
+    fontSize: 12.5,
+    fontWeight: 700,
+    letterSpacing: "0.02em",
+  },
+  cardCalBadge: {
+    fontSize: 11,
+    color: "#2E7D32",
+    fontWeight: 700,
+    background: "#E8F5E9",
+    padding: "2px 8px",
+    borderRadius: 20,
+  },
+
+  /* Empty */
+  emptyWrap: {
+    textAlign: "center",
+    padding: "80px 20px",
+  },
+  emptyIcon: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: 56,
+    color: PALETTE.sand,
+    marginBottom: 16,
+  },
+  emptyTitle: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: 22,
+    color: PALETTE.warmGray,
+    marginBottom: 8,
+  },
+  emptySub: {
+    fontSize: 14,
+    color: PALETTE.sand,
+  },
+
+  /* Footer */
+  footer: {
+    marginTop: 48,
+    textAlign: "center",
+    fontSize: 12,
+    color: PALETTE.warmGray,
+    lineHeight: 1.8,
+    borderTop: `1px solid ${PALETTE.parchment}`,
+    paddingTop: 24,
+  },
+
+  /* ── Modal ── */
+  modalBackdrop: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(28,16,8,0.65)",
+    backdropFilter: "blur(6px)",
+    zIndex: 500,
+    display: "flex",
+    alignItems: "flex-end",
+    justifyContent: "center",
+    animation: "fadeIn 0.2s ease",
+    padding: "0 0 0 0",
+  },
+  modalCard: {
+    background: PALETTE.cream,
+    borderRadius: "24px 24px 0 0",
+    width: "100%",
+    maxWidth: 680,
+    maxHeight: "88vh",
+    overflowY: "auto",
+    animation: "slideUp 0.3s cubic-bezier(0.16,1,0.3,1)",
+    boxShadow: "0 -8px 60px rgba(0,0,0,0.3)",
+  },
+  modalHeader: {
+    position: "relative",
+    minHeight: 220,
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "flex-end",
+    borderRadius: "24px 24px 0 0",
+    overflow: "hidden",
+  },
+  modalHeaderOverlay: {
+    position: "absolute",
+    inset: 0,
+  },
+  modalClose: {
+    position: "absolute",
+    top: 16,
+    right: 16,
+    width: 36,
+    height: 36,
+    borderRadius: "50%",
+    background: "rgba(0,0,0,0.35)",
+    border: "none",
+    color: "white",
+    fontSize: 14,
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontFamily: "'Lato', sans-serif",
+    zIndex: 2,
+    backdropFilter: "blur(4px)",
+  },
+  modalHeaderContent: {
+    position: "relative",
+    zIndex: 2,
+    padding: "20px 24px 24px",
+  },
+  modalTag: {
+    display: "inline-block",
+    background: "rgba(255,255,255,0.2)",
+    border: "1px solid rgba(255,255,255,0.4)",
+    color: "rgba(255,255,255,0.9)",
+    padding: "2px 10px",
+    borderRadius: 20,
+    fontSize: 10,
+    fontWeight: 700,
+    letterSpacing: "0.07em",
+    textTransform: "uppercase",
+    marginRight: 5,
+    marginBottom: 10,
+  },
+  modalTitle: {
+    fontFamily: "'Playfair Display', serif",
+    fontSize: "clamp(20px, 4vw, 26px)",
+    fontWeight: 900,
+    color: "#fff",
+    lineHeight: 1.25,
+    marginBottom: 10,
+  },
+  modalMetaRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 5,
+  },
+  modalMetaIcon: {
+    fontSize: 13,
+  },
+  modalMetaText: {
+    fontSize: 13,
+    color: "rgba(255,255,255,0.85)",
+    fontWeight: 300,
+  },
+  modalBody: {
+    padding: "24px 28px 36px",
+  },
+  modalDesc: {
+    fontSize: 15,
+    color: "#3D2E22",
+    lineHeight: 1.7,
+    marginBottom: 24,
+    fontWeight: 300,
+  },
+  modalLocation: {
+    background: "white",
+    border: `1px solid ${PALETTE.parchment}`,
+    borderRadius: 12,
+    padding: "14px 18px",
+    marginBottom: 24,
+  },
+  modalLocationLabel: {
+    fontSize: 10,
+    fontWeight: 700,
+    letterSpacing: "0.12em",
+    textTransform: "uppercase",
+    color: PALETTE.warmGray,
+    marginBottom: 4,
+  },
+  modalLocationVal: {
+    fontSize: 14,
+    color: PALETTE.ink,
+    fontWeight: 400,
+  },
+  calSection: {
+    background: "white",
+    border: `1.5px solid ${PALETTE.parchment}`,
+    borderRadius: 16,
+    padding: "20px",
+    marginBottom: 20,
+  },
+  calLabel: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    fontSize: 12,
+    fontWeight: 700,
+    letterSpacing: "0.1em",
+    textTransform: "uppercase",
+    color: PALETTE.warmGray,
+    marginBottom: 14,
+  },
+  calDot: {
+    width: 8,
+    height: 8,
+    borderRadius: "50%",
+    flexShrink: 0,
+  },
+  calBtnRow: {
+    display: "flex",
+    gap: 12,
+    flexWrap: "wrap",
+  },
+  calBtn: {
+    flex: 1,
+    minWidth: 140,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    padding: "14px 16px",
+    borderRadius: 12,
+    border: "none",
+    color: "white",
+    fontSize: 14,
+    fontWeight: 700,
+    cursor: "pointer",
+    fontFamily: "'Lato', sans-serif",
+    transition: "opacity 0.15s, transform 0.15s",
+    boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+  },
+  calBtnSub: {
+    fontSize: 10,
+    fontWeight: 400,
+    opacity: 0.8,
+    letterSpacing: "0.03em",
+  },
+  calConfirm: {
+    marginTop: 12,
+    textAlign: "center",
+    fontSize: 13,
+    color: "#2E7D32",
+    fontWeight: 700,
+    background: "#E8F5E9",
+    borderRadius: 8,
+    padding: "8px",
+  },
+  modalClose2: {
+    display: "block",
+    width: "100%",
+    padding: "13px",
+    borderRadius: 12,
+    border: "1.5px solid",
+    background: "transparent",
+    fontSize: 14,
+    fontWeight: 700,
+    cursor: "pointer",
+    fontFamily: "'Lato', sans-serif",
+    letterSpacing: "0.03em",
+    textAlign: "center",
+  },
+};
